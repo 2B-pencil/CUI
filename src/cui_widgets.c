@@ -1200,6 +1200,8 @@ cui_canvas_result cui_canvas_ex(cui_ctx *ui, const char *id_str, cui_size w, cui
 /* Scroll areas                                                             */
 /* ------------------------------------------------------------------------ */
 
+#define CUI__BAR_ZONE 12.0f
+
 /** Open a scroll area and consume only the wheel axes the area can use. */
 int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizontal) {
     cui_scroll_state *st = cui_state(ui, id, sizeof *st);
@@ -1242,6 +1244,22 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
         }
     }
     if (!ui->mdown[0]) st->drag_y = false;
+    /* horizontal bar: drag it to pan sideways (the thumb is drawn at the bottom) */
+    if (max_x > 0 && pr.w > 0) {
+        float thumb_w = CUI_MAX(28.0f, pr.w * pr.w / st->content_w);
+        float track = pr.w - thumb_w - 6;
+        float thumb_x = pr.x + 3 + (max_x > 0 ? st->x / max_x * track : 0);
+        if (br.pressed && ui->mpressed[0] && ui->my >= pr.y + pr.h - CUI__BAR_ZONE) {
+            st->drag_x = true;
+            st->drag_grab = (ui->mx >= thumb_x && ui->mx <= thumb_x + thumb_w) ? ui->mx - thumb_x : thumb_w * 0.5f;
+        }
+        if (st->drag_x && ui->mdown[0]) {
+            float nx = (ui->mx - pr.x - 3 - st->drag_grab) / (track > 1 ? track : 1) * max_x;
+            st->tx = st->x = cui__clampf(nx, 0, max_x);
+            st->last_activity = ui->time;
+        }
+    }
+    if (!ui->mdown[0]) st->drag_x = false;
     st->ty = cui__clampf(st->ty, 0, max_y);
     st->tx = cui__clampf(st->tx, 0, max_x);
     cui__tween(ui, &st->y, st->ty, 0.14f);
@@ -1249,7 +1267,7 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
     if (fabsf(st->y - st->ty) < 0.25f) st->y = st->ty;
     if (fabsf(st->x - st->tx) < 0.25f) st->x = st->tx;
     bool recent = st->last_activity > 0 && ui->time - st->last_activity < 0.9;
-    bool show = recent || st->hover_bar || st->drag_y;
+    bool show = recent || st->hover_bar || st->drag_y || st->drag_x || max_x > 0.5f;
     if (recent) cui__wakeup_after(ui, (float)(0.9 - (ui->time - st->last_activity)) + 0.01f);
     cui__tween(ui, &st->bar_t, show ? 1.0f : 0.0f, show ? 0.12f : 0.3f);
 
@@ -1336,12 +1354,18 @@ void cui__paint_scrollbars(cui_ctx *ui, cui_node *n, cui_rect clip) {
             cui_draw_rect(ui, th, CUI_CORNERS(w * 0.5f), c);
         }
     }
+    if ((n->flags & CUI_NF_SCROLL_X) && max_x > 0.5f) {
+        cui_rect zone = { r.x, r.y + r.h - CUI__BAR_ZONE, r.w, CUI__BAR_ZONE };
+        cui__paint_add_hit(ui, n->id ^ 0x5C5C5C5Cu, cui__rect_intersect(zone, clip), CUI_NF_INTERACTIVE);
+    }
     if ((n->flags & CUI_NF_SCROLL_X) && max_x > 0.5f && st->bar_t > 0.01f) {
         float thumb_w = CUI_MAX(28.0f, r.w * r.w / st->content_w);
         float track = r.w - thumb_w - 6;
         float x = r.x + 3 + cui__clampf(n->rtl ? 1 - st->x / max_x : st->x / max_x, 0, 1) * track;
-        cui_rect th = { x, r.y + r.h - 9, thumb_w, 6 };
-        cui_draw_rect(ui, th, CUI_CORNERS(3), cui_alpha(CUI_C(ui, FOREGROUND), 0.26f * st->bar_t));
+        bool big = st->drag_x;
+        float th_h = big ? 8 : 6;
+        cui_rect th = { x, r.y + r.h - th_h - 3, thumb_w, th_h };
+        cui_draw_rect(ui, th, CUI_CORNERS(th_h * 0.5f), cui_alpha(CUI_C(ui, FOREGROUND), (big ? 0.42f : 0.30f) * st->bar_t));
     }
 }
 

@@ -13,6 +13,8 @@ typedef struct {
     float press_x, start_w;
     int cursor, anchor;
     int edit_row, edit_col;  /* cell being edited, -1 none */
+    int want_row, want_col;  /* cell that Tab asked to edit next frame, -1 none */
+    uint8_t align_ovr[CUI__GRID_COLS];  /* 表头右键改过的列对齐，0 = 用列定义里的 */
     char backup[256];
     float hover_row_t;
 } cui__grid_state;
@@ -26,7 +28,8 @@ struct cui_grid_build {
     float row_h, total_w, extra;
     int first, last;
     bool hidden[CUI__GRID_COLS];   /* columns hidden by priority in a narrow grid */
-    int last_col;            /* the last shown column, which takes the spare width */
+    int last_col;            /* the last shown column */
+    int stretch_col;         /* the column that absorbs the spare width, -1 for none */
     bool checks;             /* the checkbox column is shown */
     int row;                 /* current row, -1 outside */
     int col;                 /* next cell index */
@@ -67,13 +70,42 @@ static void cui__grid_checkbox(cui_ctx *ui, cui_id id, bool on, bool mixed) {
     cui__mark_interactive(ui, c, 0);
 }
 
-typedef struct { cui_color line; } cui__grid_row_paint;
+typedef struct { cui_color line; float *xs; int nxs; cui_color div; } cui__grid_row_paint;
+
 static void cui__paint_grid_row(cui_ctx *ui, cui_node *n, void *data) {
     cui__grid_row_paint *p = data;
+    /* 列分隔线：整行高度，1px，落在每列的右边界上 */
+    for (int i = 0; p->xs && i < p->nxs; ++i) {
+        float x = n->rect.x + p->xs[i] - 1;
+        cui_draw_rect(ui, (cui_rect){ x, n->rect.y, 1, n->rect.h }, CUI_CORNERS(0), p->div);
+    }
     cui_draw_rect(ui, (cui_rect){ n->rect.x, n->rect.y + n->rect.h - 1, n->rect.w, 1 }, CUI_CORNERS(0), p->line);
 }
 
+/* 按列宽累计出每列的右边界（含复选框列），供分隔线使用 */
+static void cui__grid_column_edges(cui_ctx *ui, struct cui_grid_build *b, cui__grid_row_paint *p) {
+    p->nxs = 0;
+    p->xs = cui__frame_alloc(ui, sizeof(float) * (CUI__GRID_COLS + 2));
+    if (!p->xs) return;
+    float acc = b->checks ? CUI__GRID_CHECK : 0;
+    if (b->checks) p->xs[p->nxs++] = acc;
+    for (int k = 0; k < b->ncols; ++k) {
+        if (b->hidden[k]) continue;
+        acc += b->st->widths[k] + (k == b->stretch_col ? b->extra : 0);
+        if (k != b->last_col) p->xs[p->nxs++] = acc;
+    }
+}
+
 typedef struct { float hover; } cui__grid_head_paint;
+
+/* 某一列当前生效的对齐：表头右键改过的优先，否则用列定义里的 */
+static uint8_t cui__grid_col_align(struct cui_grid_build *b, int k) {
+    uint8_t a = b->st->align_ovr[k];
+    if (a == 1) return (uint8_t)CUI_TEXT_LEFT;
+    if (a == 2) return (uint8_t)CUI_TEXT_CENTER;
+    if (a == 3) return (uint8_t)CUI_TEXT_RIGHT;
+    return (uint8_t)b->cols[k].align;
+}
 
 /** Open the grid and return the visible row range for the current row count. */
 bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_column *cols, int ncols, int nrows,
@@ -95,6 +127,8 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     if (!st->init) {
         for (int k = 0; k < ncols; k++) st->widths[k] = cols[k].width > 0 ? cols[k].width : 150;
         st->resizing = -1; st->edit_row = st->edit_col = -1; st->cursor = -1; st->anchor = -1;
+        st->want_row = st->want_col = -1;
+        memset(st->align_ovr, 0, sizeof st->align_ovr);
         st->init = true;
     }
     /* a cursor moved by the caller is scrolled into view below */
@@ -105,19 +139,16 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     b->checks = o->selected && !o->hide_checkboxes;
     float total = b->checks ? CUI__GRID_CHECK : 0;
     for (int k = 0; k < ncols; k++) total += st->widths[k];
-    /* too narrow: columns with a priority hide, the highest number first, until the rest fit */
-    for (int shown = ncols; ss->view_w > 0 && total > ss->view_w + 0.5f && shown > 1; shown--) {   /* one column always stays */
-        int h = -1;
-        for (int k = 0; k < ncols; k++)
-            if (!b->hidden[k] && cols[k].priority > 0 && (h < 0 || cols[k].priority >= cols[h].priority)) h = k;
-        if (h < 0) break;
-        b->hidden[h] = true;
-        total -= st->widths[h];
-    }
+    /* A grid wider than its area scrolls sideways instead of hiding columns:
+     * the scroll area below owns scroll_x, and every column is built, so the
+     * horizontal bar at the bottom is the only thing that limits the view. */
     b->last_col = -1;
     for (int k = 0; k < ncols; k++) if (!b->hidden[k]) b->last_col = k;
-    /* the last column takes any spare width, so rows and header reach the edge */
-    b->extra = ss->view_w > total ? ss->view_w - total : 0;
+    /* Only the requested column (if any) absorbs the spare width, so the other
+     * columns keep their widths instead of being spread across the whole grid. */
+    int sc = o->stretch_column - 1;
+    b->stretch_col = (sc >= 0 && sc < ncols && !b->hidden[sc]) ? sc : -1;
+    b->extra = (ss->view_w > total && b->stretch_col >= 0) ? ss->view_w - total : 0;
     total += b->extra;
     b->total_w = total;
     float view_h = ss->view_h > 0 ? ss->view_h : 400;
@@ -211,6 +242,8 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
     { float ir = CUI_MAX(0.0f, ui->theme.radius_control - 1); hn->radius = (cui_corners){ ss->x > 0.5f ? 0 : ir, ir, 0, 0 }; }
     cui__grid_row_paint *hp = cui__frame_alloc(ui, sizeof *hp);
     hp->line = CUI_C(ui, BORDER);
+    hp->div = cui_alpha(CUI_C(ui, BORDER), ui->mode == CUI_THEME_DARK ? 0.85f : 0.75f);
+    cui__grid_column_edges(ui, b, hp);
     hn->paint = cui__paint_grid_row;
     hn->paint_data = hp;
     hn->flags |= CUI_NF_PAINT_AFTER;
@@ -236,13 +269,21 @@ bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id_str, const cui_grid_colu
         cui_id hid = cui__hash(&k, sizeof k, b->id ^ 0x4E1u);
         cui_interact hr = cui__interact(ui, hid, c->sortable ? CUI_IF_FOCUSABLE : 0);
         float hv_v = cui__hover_fade(ui, hid, (hr.hovered && c->sortable), CUI__T_HOVER), *hv = &hv_v;
+        if (hr.right_clicked) {
+            /* 表头右键：这一列的对齐在 左 → 中 → 右 之间轮换 */
+            uint8_t cur = cui__grid_col_align(b, k);
+            st->align_ovr[k] = (cur == CUI_TEXT_LEFT) ? 2 : (cur == CUI_TEXT_CENTER) ? 3 : 1;
+        }
         if (hr.clicked && c->sortable && o->sort) cui__sort_header_click(o->sort, k, c->descending_first);
         int cell = cui__node_new(ui, hid);
         cui_node *cn = &ui->nodes[cell];
         cn->dir = CUI_ROW; cn->align = CUI_ALIGN_CENTER; cn->gap = 4;
-        cn->w = CUI_PX(st->widths[k] + (k == b->last_col ? b->extra : 0)); cn->h = CUI_FILL;
+        cn->w = CUI_PX(st->widths[k] + (k == b->stretch_col ? b->extra : 0)); cn->h = CUI_FILL;
         cn->pad[1] = cn->pad[3] = 12;
-        cn->text_align = (uint8_t)c->align;
+        cn->text_align = cui__grid_col_align(b, k);
+        cn->justify = cn->text_align == CUI_TEXT_RIGHT ? CUI_JUSTIFY_END
+                    : cn->text_align == CUI_TEXT_CENTER ? CUI_JUSTIFY_CENTER
+                    : CUI_JUSTIFY_START;
         cn->bg = cui_alpha(CUI_C(ui, HOVER), *hv);
         cn->flags |= CUI_NF_CLIP;
         if (c->sortable) { cui__mark_interactive(ui, cell, CUI_IF_FOCUSABLE); if (hr.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND); }
@@ -295,7 +336,7 @@ static void cui__grid_close_row(cui_ctx *ui, struct cui_grid_build *b) {
     if (!b->in_row) return;
     if (b->col > 0) cui__close(ui);
     for (; b->col < b->ncols; b->col++)
-        if (!b->hidden[b->col]) cui__leaf(ui, 0, CUI_PX(b->st->widths[b->col] + (b->col == b->last_col ? b->extra : 0)), CUI_FILL);
+        if (!b->hidden[b->col]) cui__leaf(ui, 0, CUI_PX(b->st->widths[b->col] + (b->col == b->stretch_col ? b->extra : 0)), CUI_FILL);
     cui_pop_id(ui);
     cui__close(ui);
     b->in_row = false;
@@ -346,11 +387,18 @@ bool cui_data_grid_row(cui_ctx *ui, int row) {
     rn->bg = bg;
     cui__grid_row_paint *rp = cui__frame_alloc(ui, sizeof *rp);
     rp->line = row == b->nrows - 1 ? cui__rgba(0, 0, 0, 0) : CUI_C(ui, BORDER_SUBTLE);   /* the grid's own edge closes the last row */
+    rp->div = cui_alpha(CUI_C(ui, BORDER), ui->mode == CUI_THEME_DARK ? 0.6f : 0.5f);
+    cui__grid_column_edges(ui, b, rp);
     rn->paint = cui__paint_grid_row;
     rn->paint_data = rp;
     rn->flags |= CUI_NF_PAINT_AFTER;
     cui__mark_interactive(ui, n, 0);
     cui__open(ui, n);
+    if (sel) {
+        /* 选中行左侧加一条实色标记，叠在斑马纹上也一眼看出来 */
+        int sbar = cui__absolute(ui, 0, 0, 0, 3, b->row_h);
+        ui->nodes[sbar].bg = ui->accent == CUI_ACCENT_NEUTRAL ? CUI_C(ui, TEXT_SECONDARY) : CUI_C(ui, ACCENT);
+    }
     if (b->focused && st->cursor == row && ui->focus_visible) {
         /* keyboard cursor: an accent bar on the left edge */
         int bar = cui__absolute(ui, 0, 0, 0, 2, b->row_h);
@@ -391,9 +439,9 @@ void cui_data_grid_cell(cui_ctx *ui) {
     int cell = cui__node_new(ui, 0);
     cui_node *cn = &ui->nodes[cell];
     cn->dir = CUI_ROW; cn->align = CUI_ALIGN_CENTER; cn->gap = 8;
-    cn->w = CUI_PX(b->st->widths[b->col] + (b->col == b->last_col ? b->extra : 0)); cn->h = CUI_FILL;
+    cn->w = CUI_PX(b->st->widths[b->col] + (b->col == b->stretch_col ? b->extra : 0)); cn->h = CUI_FILL;
     cn->pad[1] = cn->pad[3] = 12;
-    cn->text_align = (uint8_t)c->align;
+    cn->text_align = cui__grid_col_align(b, b->col);
     cn->flags |= CUI_NF_CLIP;
     b->col++;
     cui__open(ui, cell);
@@ -402,7 +450,7 @@ void cui_data_grid_cell(cui_ctx *ui) {
 void cui_data_grid_cell_text(cui_ctx *ui, const char *text) {
     cui_data_grid_cell(ui);
     struct cui_grid_build *b = ui->building.grid;
-    bool right = b && b->col >= 1 && b->col - 1 < b->ncols && b->cols[b->col - 1].align == CUI_TEXT_RIGHT;
+    bool right = b && b->col >= 1 && b->col - 1 < b->ncols && cui__grid_col_align(b, b->col - 1) == CUI_TEXT_RIGHT;
     /* single line text: cut short, it shows the whole value on hover */
     cui_text_opts to;
     memset(&to, 0, sizeof to);
@@ -432,6 +480,11 @@ bool cui_data_grid_edit(cui_ctx *ui, char *buf, size_t cap) {
         cui_rect cr = cui__prev_rect(ui, cid);
         bool over = cui__rect_contains(cr, ui->mx, ui->my);
         bool start = b->row_double && over;
+        /* Tab 从上一格跳过来：下一帧直接进编辑 */
+        if (!start && st->want_row == b->row && st->want_col == col && st->edit_row < 0) {
+            start = true;
+            st->want_row = st->want_col = -1;
+        }
         /* Enter on the cursor row edits its first editable cell */
         if (!start && b->focused && st->cursor == b->row && st->edit_row < 0 && cui_key_pressed(ui, CUI_KEY_ENTER) && !cui__keys_covered(ui)) {
             start = true;
@@ -441,6 +494,7 @@ bool cui_data_grid_edit(cui_ctx *ui, char *buf, size_t cap) {
         ui->nodes[t].line_height = 1.3f;
         ui->nodes[t].id = cid;
         ui->nodes[t].w = CUI_FILL;
+        ui->nodes[t].text_align = cui__grid_col_align(b, col);
         if (over && ui->hot) cui__set_cursor(ui, CUI_CURSOR_TEXT);
         if (start) {
             st->edit_row = b->row; st->edit_col = col;
@@ -451,6 +505,17 @@ bool cui_data_grid_edit(cui_ctx *ui, char *buf, size_t cap) {
         return false;
     }
     bool cancel = ui->focus == fid && cui_key_pressed(ui, CUI_KEY_ESCAPE);
+    /* Tab / Shift+Tab：提交当前格并跳到右/左一格继续编辑 */
+    if (ui->focus == fid && cui_key_pressed(ui, CUI_KEY_TAB)) {
+        bool back = (ui->mods & CUI_MOD_SHIFT) != 0;
+        st->want_row = b->row;
+        st->want_col = back ? col - 1 : col + 1;
+        if (st->want_col < 0 || st->want_col >= b->ncols) st->want_row = st->want_col = -1;
+        st->edit_row = st->edit_col = -1;
+        ui->kpressed[CUI_KEY_TAB] = 0;
+        ui->focus = b->id;
+        return true;
+    }
     if (cancel) {
         snprintf(buf, cap, "%s", st->backup);
         ui->kpressed[CUI_KEY_ESCAPE] = 0;
@@ -475,6 +540,8 @@ bool cui_data_grid_edit(cui_ctx *ui, char *buf, size_t cap) {
 void cui_data_grid_end(cui_ctx *ui) {
     struct cui_grid_build *b = ui->building.grid;
     if (!b) return;
+    /* Tab 想跳的格子这一帧没被建出来（比如不可编辑），下一帧就算过期 */
+    b->st->want_row = b->st->want_col = -1;
     cui__grid_close_row(ui, b);
     if (b->last < b->nrows) cui__leaf(ui, 0, CUI_PX(b->total_w), CUI_PX((b->nrows - b->last) * b->row_h));
     if (b->nrows == 0) {
@@ -510,6 +577,10 @@ void cui__grid_scroll_by(cui_ctx *ui, cui_id id, float dy) {
 bool cui__grid_row_pressed(cui_ctx *ui, cui_mouse_button button) {
     struct cui_grid_build *b = ui->building.grid;
     return b && b->in_row && (button == CUI_MOUSE_RIGHT ? b->row_right : b->row_pressed);
+}
+
+bool cui_data_grid_row_right_clicked(cui_ctx *ui) {
+    return cui__grid_row_pressed(ui, CUI_MOUSE_RIGHT);
 }
 
 /* ------------------------------------------------------------------------ */

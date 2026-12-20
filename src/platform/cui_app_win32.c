@@ -1031,8 +1031,12 @@ bool cui__plat_init(cui_app *app) {
     wc.lpfnWndProc = cui__win32_proc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
-    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
-    if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    HICON big = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+    HICON sm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    wc.hIcon = big ? big : LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    wc.hIconSm = sm ? sm : wc.hIcon;
     wc.lpszClassName = L"CUIWindow";
     RegisterClassExW(&wc);
     DWORD style = WS_OVERLAPPEDWINDOW;

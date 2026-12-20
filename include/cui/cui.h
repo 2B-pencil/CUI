@@ -805,6 +805,7 @@ typedef struct cui_number_opts {
     double step;
     int decimals;
     bool disabled;
+    bool wrap;                 /* stepping past max returns to min and below min to max; typed values still clamp */
     cui_size width;
     const char *suffix;        /* muted text after the value, before the - and + buttons, e.g. "kg" */
 } cui_number_opts;
@@ -939,6 +940,9 @@ CUI_API bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts 
 CUI_API void cui_menu_end(cui_ctx *ui);
 /* Context menu: opens on right click over the previous component. */
 CUI_API bool cui_context_menu_begin(cui_ctx *ui, const char *id);
+/* Same, but it opens when the right click lands anywhere inside `area` — use it for
+ * composite widgets (data grids, charts) whose children would otherwise take the hit. */
+CUI_API bool cui_context_menu_begin_at(cui_ctx *ui, const char *id, cui_rect area, float width);
 CUI_API void cui_context_menu_end(cui_ctx *ui);
 
 typedef struct cui_menu_item_opts {
@@ -1601,11 +1605,15 @@ typedef struct cui_grid_opts {
     int *cursor;               /* the keyboard row, optional; setting it scrolls that row into view */
     bool hide_checkboxes;      /* with selected: rows still select (click, Shift, Ctrl) but no checkbox column */
     int *anchor;               /* the row Shift ranges start from, optional (in and out like cursor) */
+    int stretch_column;        /* 1-based index of the column that absorbs the spare width;
+                                * 0 (default) leaves it empty, so columns keep their widths */
 } cui_grid_opts;
 /* Returns a visible range for the current row count, even after the grid shrinks. */
 CUI_API bool cui_data_grid_begin_ex(cui_ctx *ui, const char *id, const cui_grid_column *columns, int column_count, int row_count,
                                     int *first, int *last, const cui_grid_opts *opts);
 CUI_API bool cui_data_grid_row(cui_ctx *ui, int row);   /* true when the row was clicked */
+/* True when the row just built with cui_data_grid_row was right-clicked (for context menus) */
+CUI_API bool cui_data_grid_row_right_clicked(cui_ctx *ui);
 CUI_API void cui_data_grid_cell(cui_ctx *ui);           /* next cell; put components inside */
 CUI_API void cui_data_grid_cell_text(cui_ctx *ui, const char *text);
 /* Editable text cell: double click (or Enter on the cursor row) to edit,
@@ -5646,6 +5654,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_tour(ui, id, steps, count, step, ...) cui_tour_ex((ui), (id), (steps), (count), (step), CUI__OPTS(cui_tour_opts, __VA_ARGS__))
 #define cui_menu(ui, label, ...)            CUI__SCOPE_IF(cui_menu_begin((ui), (label), CUI__OPTS(cui_menu_opts, __VA_ARGS__)), cui_menu_end(ui))
 #define cui_context_menu(ui, id)            CUI__SCOPE_IF(cui_context_menu_begin((ui), (id)), cui_context_menu_end(ui))
+#define cui_context_menu_at(ui, id, area, w) CUI__SCOPE_IF(cui_context_menu_begin_at((ui), (id), (area), (w)), cui_context_menu_end(ui))
 #define cui_tree_table_menu(ui, id, node)  CUI__SCOPE_IF(cui_tree_table_menu_begin((ui), (id), (node)), cui_tree_table_menu_end(ui))
 #define cui_menu_item(ui, label, ...)       cui_menu_item_ex((ui), (label), CUI__OPTS(cui_menu_item_opts, __VA_ARGS__))
 #define cui_dialog(ui, title, open, ...)    CUI__SCOPE_IF(cui_dialog_begin((ui), (title), (open), CUI__OPTS(cui_dialog_opts, __VA_ARGS__)), cui_dialog_end(ui))

@@ -237,6 +237,21 @@ bool cui_context_menu_begin(cui_ctx *ui, const char *id) {
     return cui__popup_begin(ui, pid, anchor, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
 }
 
+bool cui_context_menu_begin_at(cui_ctx *ui, const char *id, cui_rect area, float width) {
+    cui_id pid = cui_make_id(ui, id) ^ 0xC7Cu;
+    cui_id anchor = ui->last_id;
+    bool inside = ui->mx >= area.x && ui->mx <= area.x + area.w &&
+                  ui->my >= area.y && ui->my <= area.y + area.h;
+    if (anchor && inside && ui->mpressed[CUI_MOUSE_RIGHT]) {
+        cui__close_all_popups(ui);
+        cui__popup_set(ui, pid, true);
+        cui_popup *p = cui__popup_get(ui, pid, false);
+        if (p) { p->at_mouse = true; p->mouse.x = ui->mx; p->mouse.y = ui->my; }
+    }
+    if (!cui__popup_get(ui, pid, false)) return false;
+    return cui__popup_begin(ui, pid, anchor, CUI_PLACE_BOTTOM_START, width > 0 ? width : 0, 6, 0, true);
+}
+
 void cui_context_menu_end(cui_ctx *ui) { cui__popup_end(ui); }
 
 typedef struct { float hover; } cui__item_state;

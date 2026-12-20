@@ -1087,6 +1087,20 @@ int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_
 
 typedef struct { char text[64]; double last; bool init; } cui__number_state;
 
+/* 循环步进：把 [min, max] 按 step 排成若干档位，越过 max 回到 min，低于 min 回到 max */
+static double cui__number_wrap(double v, double delta, double min, double max, double step) {
+    double span = max - min;
+    if (span <= 0 || step <= 0) return min;
+    int levels = (int)floor(span / step + 1e-9) + 1;
+    if (levels < 2) return min;
+    double k = floor((v - min) / step + 0.5);
+    long long nk = (long long)k + llround(delta / step);
+    nk %= levels;
+    if (nk < 0) nk += levels;
+    double out = min + (double)nk * step;
+    return out > max ? max : out;
+}
+
 /** Accept complete finite values and reconcile the draft when editing ends. */
 bool cui_number_ex(cui_ctx *ui, const char *id_str, double *value, double min, double max, const cui_number_opts *o) {
     cui_number_opts d;
@@ -1125,8 +1139,10 @@ bool cui_number_ex(cui_ctx *ui, const char *id_str, double *value, double min, d
         if (end != st->text && *end == 0 && isfinite(v)) *value = v;
     }
     if (ui->focus == id) {
-        if (cui_key_pressed(ui, CUI_KEY_UP)) *value += step * ((ui->mods & CUI_MOD_SHIFT) ? 10 : 1);
-        if (cui_key_pressed(ui, CUI_KEY_DOWN)) *value -= step * ((ui->mods & CUI_MOD_SHIFT) ? 10 : 1);
+        double d = step * ((ui->mods & CUI_MOD_SHIFT) ? 10 : 1);
+        bool wrap = o->wrap && max > min;
+        if (cui_key_pressed(ui, CUI_KEY_UP)) *value = wrap ? cui__number_wrap(*value, d, min, max, step) : *value + d;
+        if (cui_key_pressed(ui, CUI_KEY_DOWN)) *value = wrap ? cui__number_wrap(*value, -d, min, max, step) : *value - d;
     }
     cui__close(ui);
     /* steppers overlay inside the right side of the field */
@@ -1144,14 +1160,19 @@ bool cui_number_ex(cui_ctx *ui, const char *id_str, double *value, double min, d
             cui_button_opts bo;
             memset(&bo, 0, sizeof bo);
             bo.size = CUI_SIZE_SM;
-            bo.disabled = o->disabled || *value <= min;
+            bool wrap = o->wrap && max > min;
+            bo.disabled = o->disabled || (!wrap && *value <= min);
             bo.tooltip = "Decrease";
             cui_push_id(ui, id_str);
-            if (cui_icon_button_ex(ui, CUI_ICON_MINUS, &bo)) { *value -= step; }
+            if (cui_icon_button_ex(ui, CUI_ICON_MINUS, &bo)) {
+                *value = wrap ? cui__number_wrap(*value, -step, min, max, step) : *value - step;
+            }
             ui->nodes[ui->last_node].w = CUI_PX(26); ui->nodes[ui->last_node].h = CUI_PX(26);
-            bo.disabled = o->disabled || *value >= max;
+            bo.disabled = o->disabled || (!wrap && *value >= max);
             bo.tooltip = "Increase";
-            if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) { *value += step; }
+            if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) {
+                *value = wrap ? cui__number_wrap(*value, step, min, max, step) : *value + step;
+            }
             ui->nodes[ui->last_node].w = CUI_PX(26); ui->nodes[ui->last_node].h = CUI_PX(26);
             cui_pop_id(ui);
             cui__close(ui);

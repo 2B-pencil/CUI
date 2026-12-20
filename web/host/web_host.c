@@ -109,6 +109,17 @@ EXPORT(inst_new) web_inst *inst_new(int content, float w, float h, float scale, 
     return in;
 }
 
+/* Registers a host-supplied font (e.g. CJK) as a glyph fallback for the Latin
+ * roles. The bytes are copied into the context. Returns 1 on success. */
+EXPORT(inst_add_font_fallback) int inst_add_font_fallback(web_inst *in, const void *data, int size) {
+    if (!in || !data || size <= 0) return 0;
+    cui_font f = cui_font_load_memory(in->ui, data, (size_t)size, true);
+    if (f < 0) return 0;
+    for (int r = 0; r < CUI_FONT_ICONS; r++) cui_font_add_fallback(in->ui, r, f);
+    cui_request_redraw(in->ui);
+    return 1;
+}
+
 EXPORT(inst_free) void inst_free(web_inst *in) {
     if (!in) return;
     cui_destroy(in->ui);
